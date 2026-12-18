@@ -43,6 +43,11 @@ DATA_ROOT="${DATA_ROOT:-/data3/local_datasets/re10k}"
 # label the run (e.g. RUN_NAME=lmbda2.3882).
 RUN_NAME="${RUN_NAME:-${EXPERIMENT}_job${SLURM_JOB_ID:-$$}}"
 
+# A directory means "its newest checkpoint", for an eval chained after a training job
+# whose last step is not known at submit time (it may stop at its time limit).
+if [[ -d "${CKPT}" ]]; then
+  CKPT="$(ls -t "${CKPT}"/*.ckpt 2>/dev/null | head -1 || true)"
+fi
 if [[ ! -f "${CKPT}" ]]; then
   echo "checkpoint not found: ${CKPT}" >&2
   exit 1
