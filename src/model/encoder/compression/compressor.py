@@ -29,6 +29,7 @@
 
 import math
 import pickle
+import random
 
 import torch
 import torch.nn as nn
@@ -42,6 +43,7 @@ from compressai.models.utils import conv
 
 from .ops import GDN, quantize_ste, conv1x1, ste_round
 from .auxt import WLS, iWLS, OLP
+from .plonq import FULL_PROB, PREFIX_POINTS, draw_prefix, plonq_values
 from typing import cast
 
 def calc_bits(likelihood):
@@ -155,6 +157,12 @@ class MeanScaleHyperpriorBase(CompressionModel):
         else:
             self.g_s_films = None
 
+        # Prefix-aware training (model.encoder.codec_prefix_train, set by the encoder): in train
+        # mode g_s sees a random PLONQ prefix of y (plonq.py). Plain attributes, no state keys.
+        self.prefix_train = False
+        self._prefix_rng = random.Random(0)
+        self._prefix_logged = False
+
 
     def ortho_loss(self) -> Tensor:
         loss = sum(m.loss() for m in self.modules() if isinstance(m, OLP))
@@ -217,6 +225,16 @@ class MeanScaleHyperpriorBase(CompressionModel):
         scales, means = self.h_s(z_hat).chunk(2, 1)
 
         y_hat = quantize_ste(y - means) + means
+        if self.training:
+            if not self._prefix_logged:
+                print(f"codec train forward: prefix_train={self.prefix_train}"
+                      + (f" (PLONQ {PREFIX_POINTS}, full stream {FULL_PROB})" if self.prefix_train else ""))
+                self._prefix_logged = True
+            prefix = draw_prefix(self._prefix_rng) if self.prefix_train else None
+            if prefix is not None:
+                # Straight-through over the prefix quantisation, as quantize_ste does for D1.
+                u = y - means
+                y_hat = means + u + (plonq_values(self.gaussian_conditional, u, scales, *prefix) - u).detach()
 
         _, y_likelihoods = self.gaussian_conditional(y, scales, means)
 

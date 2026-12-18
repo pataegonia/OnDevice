@@ -102,6 +102,34 @@ class ViewSamplerBounded(ViewSampler[ViewSamplerBoundedCfg]):
                 device=device,
             )
 
+        # More than two context views (2026-12-17, 8-view receiver fine-tuning): space them
+        # evenly from the left to the right index, both included, and when training or
+        # validating draw the targets from the frames in between that are not context views.
+        # Two views keep the original code path, random draws included.
+        n_context = self.cfg.num_context_views
+        if n_context != 2:
+            index_context = torch.linspace(
+                index_context_left, index_context_right, n_context, device=device
+            ).round().long()
+            if index_context.unique().numel() != n_context:
+                raise ValueError("Example does not have enough frames!")
+            if self.stage != "test":
+                candidates = torch.arange(
+                    index_context_left + self.cfg.min_distance_to_context_views,
+                    index_context_right + 1 - self.cfg.min_distance_to_context_views,
+                    device=device,
+                )
+                candidates = candidates[~torch.isin(candidates, index_context)]
+                if candidates.numel() == 0:
+                    raise ValueError("Example does not have enough frames!")
+                index_target = candidates[
+                    torch.randint(candidates.numel(), (self.cfg.num_target_views,), device=device)
+                ]
+            if self.cameras_are_circular:
+                index_target %= num_views
+                index_context %= num_views
+            return index_context, index_target
+
         # Apply modulo for circular datasets.
         if self.cameras_are_circular:
             index_target %= num_views
@@ -114,7 +142,7 @@ class ViewSamplerBounded(ViewSampler[ViewSamplerBoundedCfg]):
 
     @property
     def num_context_views(self) -> int:
-        return 2
+        return self.cfg.num_context_views
 
     @property
     def num_target_views(self) -> int:

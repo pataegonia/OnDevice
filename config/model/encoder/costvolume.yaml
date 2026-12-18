@@ -56,3 +56,14 @@ codec_cut: pre_unet
 # training at 6k-12k steps; healthy layers run at a gain of roughly 1-3. Write it as a
 # float (10.0, not 10): the typed config loader rejects an int here.
 codec_igdn_max_gain: null
+# Prefix-aware training: in train mode the codec's synthesis sees a random PLONQ prefix of y
+# (planes D9 -> D3 -> D1, compression/plonq.py) 70% of the time and the full stream otherwise.
+# The rate term stays the full-stream estimate; eval, test and compress are unaffected.
+codec_prefix_train: false
+# Codec-only training: freeze every MVSplat parameter outside the codec (sender side and
+# Gaussian head), so only the codec learns. Off: every parameter trains, as before.
+codec_train_only: false
+# Receiver training: like codec_train_only, but the Gaussian head after the codec
+# (depth_predictor.to_gaussians and to_disparity) trains too. Used for the 8-view
+# fine-tuning (dataset.view_sampler.num_context_views=8). Not together with codec_train_only.
+codec_train_receiver: false

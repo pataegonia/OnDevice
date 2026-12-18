@@ -61,6 +61,9 @@ class EncoderCostVolumeCfg:
     use_gauss_feature_compression: bool
     codec_cut: Literal["pre_unet", "post_unet", "post_unet_skip"]
     codec_igdn_max_gain: float | None = None
+    codec_prefix_train: bool = False
+    codec_train_only: bool = False
+    codec_train_receiver: bool = False
 
 
 class EncoderCostVolume(Encoder[EncoderCostVolumeCfg]):
@@ -147,8 +150,29 @@ class EncoderCostVolume(Encoder[EncoderCostVolumeCfg]):
                 in_channels=in_channels, N=192, M=320,
                 igdn_max_gain=cfg.codec_igdn_max_gain,
             )
+            self.gauss_feature_codec.prefix_train = cfg.codec_prefix_train
         else:
             self.gauss_feature_codec = None
+
+        self.num_context_views = get_cfg().dataset.view_sampler.num_context_views
+
+        # Codec-only training: every MVSplat parameter outside the codec (sender side and
+        # Gaussian head) keeps its loaded value. Adam skips them, since they never get a grad.
+        # Receiver training (codec_train_receiver) also trains the Gaussian head that runs
+        # after the codec (to_gaussians, to_disparity); the sender side stays frozen.
+        if cfg.codec_train_only or cfg.codec_train_receiver:
+            assert not (cfg.codec_train_only and cfg.codec_train_receiver), \
+                "set only one of codec_train_only and codec_train_receiver"
+            assert self.gauss_feature_codec is not None, "codec-only training needs the codec"
+            trained = ("gauss_feature_codec.",)
+            if cfg.codec_train_receiver:
+                trained += ("depth_predictor.to_gaussians.", "depth_predictor.to_disparity.")
+            for name, p in self.named_parameters():
+                p.requires_grad_(name.startswith(trained))
+            n_train = sum(p.numel() for p in self.parameters() if p.requires_grad)
+            n_frozen = sum(p.numel() for p in self.parameters() if not p.requires_grad)
+            flag = "codec_train_receiver" if cfg.codec_train_receiver else "codec_train_only"
+            print(f"{flag}: {n_train} trainable parameters ({', '.join(trained)}), {n_frozen} frozen")
 
     def map_pdf_to_opacity(
         self,
@@ -172,6 +196,13 @@ class EncoderCostVolume(Encoder[EncoderCostVolumeCfg]):
         scene_names: Optional[list],
     ):
         """Sender side: everything up to the cut in the depth predictor."""
+        # The U-Nets' cross-view attention groups the batch by the configured view count
+        # ("(v b) n t -> b n (v t)"), so another count would pair the views silently.
+        n_views = context["image"].shape[1]
+        assert n_views == self.num_context_views, (
+            f"{n_views} context views but dataset.view_sampler.num_context_views="
+            f"{self.num_context_views}; override it to {n_views}"
+        )
         # Encode the context images.
         if self.cfg.use_epipolar_trans:
             epipolar_kwargs = {
